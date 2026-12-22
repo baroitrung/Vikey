@@ -1,0 +1,7 @@
+build/
+*.bak.*
+*.orig*
+*.old
+tests/out/
+tests/vkbd
+node_modules/

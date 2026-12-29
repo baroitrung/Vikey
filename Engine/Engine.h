@@ -172,6 +172,16 @@ int vAutoSwitchWordScore(const int& vietnamese, const char* letters, Uint16* ren
  *  normalized Telex keys), best first. Returns how many. */
 /** Whether these keys, typed in Telex, spell a valid Vietnamese syllable (spelling rules, not the list). */
 bool vAutoSwitchIsVietnameseSpelling(const char* letters);
+
+/**
+ * Mid-word switch to English, for a platform that wants it: call right after a letter key went through
+ * vKeyHandleEvent. True when Telex already changed the word, it can't become a Vietnamese syllable any more and
+ * English words go on with these keys ("windo"); the hook data then puts the keys back, this one included.
+ * shown: vAutoSwitchShownCount() before the key. anyWord: no English word needed (takes back a wrong mid-word
+ * switch to Vietnamese: "xar" -> "xả", then "xarg").
+ */
+int vAutoSwitchShownCount();
+bool vAutoSwitchEarlyEnglish(const int& shown, const bool& anyWord);
 /** Early Switch (D28): 1 = the word can only be Vietnamese, 0 = only English, -1 = either or neither. */
 int vAutoSwitchWordSide(const Uint32* keys, const int& count);
 /** The side of the word just finished in Vietnamese mode with nothing to fix (set at its space), -1 if none. */

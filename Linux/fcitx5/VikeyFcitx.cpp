@@ -302,8 +302,8 @@ private:
             return true;
         });
     }
-    const uint64_t _settleBase = getenv("VIKEY_SETTLE_BASE") ? strtoull(getenv("VIKEY_SETTLE_BASE"), nullptr, 10) : 2;
-    const uint64_t _settlePer = getenv("VIKEY_SETTLE_PER") ? strtoull(getenv("VIKEY_SETTLE_PER"), nullptr, 10) : 2;
+    const uint64_t _settleBase = getenv("VIKEY_SETTLE_BASE") ? strtoull(getenv("VIKEY_SETTLE_BASE"), nullptr, 10) : 1;
+    const uint64_t _settlePer = getenv("VIKEY_SETTLE_PER") ? strtoull(getenv("VIKEY_SETTLE_PER"), nullptr, 10) : 1;
     int _delSent = 0;
     void finishDelete() {
         _deleting = false; _delLeft = 0; spent_ = std::move(guard_);   // may be the timer running this: freed later

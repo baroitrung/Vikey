@@ -2607,6 +2607,25 @@ bool vAutoSwitchIsVietnameseSpelling(const char* letters) {
     return valid;
 }
 
+int vAutoSwitchShownCount() { return _index; }
+
+bool vAutoSwitchEarlyEnglish(const int& shown, const bool& anyWord) {
+    if (!asEnabled() || !_asWordStartOk || _statesLost || _asDropN > 0 || !_longWordHelper.empty()) return false;
+    if (_stateIndex < 3 || _stateIndex < _index || !wordFitsBuffer() || !asFewCapitals(KeyStates, _stateIndex)) return false;
+    asInitLetters();
+    char word[AS_KEY_LEN], raw[AS_KEY_LEN];
+    bool transformed;
+    asWordKey(word, transformed);
+    if (!transformed || !asRawWord(KeyStates, _stateIndex, raw) || vAutoSwitchIsVietnameseSpelling(raw)) return false;
+    char next[1][32];
+    int score[1];
+    if (!anyWord && vAutoSwitchCompletions(0, raw, next, score, 1) == 0) return false;
+    int pending = _index - shown;   //this key isn't on screen yet
+    asRestoreToEnglish(vWillProcess, false);
+    hBPC = (Byte)(hBPC - pending);
+    return true;
+}
+
 /** Early Switch (D28): which language a finished word can only be. 1 = only Vietnamese (a Vietnamese reading,
  *  no English word: "tôi", "khong"), 0 = only English (an English word with no Vietnamese reading: "hello",
  *  "makes"), -1 = both or neither ("an", "con", names). */

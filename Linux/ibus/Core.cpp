@@ -41,8 +41,12 @@ static AutoFixUndo _autoFixUndo = {};
 // after an undo the restored word stays the current word; finishing it unchanged doesn't redo the fix (D32)
 static Uint32 _undoneKeys[MAX_BUFF]; static int _undoneCount = 0;
 static int vEmojiHotkey = 0;   // the emoji picker's hotkey (0 = off)
+// mid-word switching (setting EarlySwitch): at most once per word, and not in a word whose fix was undone
+static bool _early = true, _earlyDone = false, _earlyToVi = false, _earlyToEn = false;
+static const int EARLY_VN_FLOOR = 10;   // only common syllables: "monows" isn't "mớn"
+static Uint32 _earlyKeys[MAX_BUFF]; static int _earlyCount = 0;   // the keys of a word switched to Vietnamese mid-word
 static void StartEnglishWord(bool valid) { _enCount = 0; _enValid = valid; _enAfterShortcut = false; }
-static void ResetEnglishWord(bool valid) { _enAfterDouble = false; _undoneCount = 0; StartEnglishWord(valid); _enPrevN = 0; _enNavOffset = 0; vAutoSwitchForget(); }   // also the D51 round trip: after a click or a switch → must not bring the old word back
+static void ResetEnglishWord(bool valid) { _enAfterDouble = false; _undoneCount = 0; StartEnglishWord(valid); _enPrevN = 0; _enNavOffset = 0; _earlyDone = _earlyToVi = _earlyToEn = false; vAutoSwitchForget(); }   // also the D51 round trip: after a click or a switch → must not bring the old word back
 
 // ---- Typing log --------------------------------------------------------------------------------
 int vTypingLogKeys = 0, vTypingLogEnabled = 0;   // recording the keys is opt-in, off by default like the Mac (#154)
@@ -194,6 +198,7 @@ void reloadSettings() {
     vRestoreIfWrongSpelling = prefs::getInt("RestoreIfInvalidWord", 1);
     vUseModernOrthography = prefs::getInt("ModernOrthography", 1);
     vTelexStyle = prefs::getInt("TelexStyle", 0);   // D56: Telex / Simple Telex 1 / 2
+    _early = prefs::getInt("EarlySwitch", 1);   // switch while the word is still being typed
     vTeencode = prefs::getInt("Teencode", 1);   // D53: zui zẻ, zậy, gòy, thík
     vUseSmartSwitchKey = prefs::getInt("UseSmartSwitchKey", 1);
     bool wasExcluded = _frontExcluded; _excludedApps = apps::excluded(); UpdateFrontExcluded();
@@ -296,6 +301,45 @@ static void ApplyAutoSwitchToEnglish(int correctedCount, bool atWordBreak) {
     }
     _enAfterDouble = !atWordBreak;   // at its end, "mixx" may become "mix"
 }
+/// Vietnamese typed in English mode, before its Space: no English word starts like this and it already reads as a
+/// Vietnamese word ("viee" -> "viê"). The engine then takes the keys over, so the rest of the word goes on in Telex
+static bool EarlyToVietnamese() {
+    if (!_early || _earlyDone || !_enValid || _enAfterDouble || _undoneCount > 0 || _enCount < 3 || _enCount >= 30) return false;
+    char raw[32], next[1][32]; int score[1], capitals = 0;
+    for (int k = 0; k < _enCount; k++) { raw[k] = (char)tolower(keyCodeToCharacter(_enKeys[k] & 0xFFFF)); capitals += (_enKeys[k] & CAPS_MASK) != 0; }
+    raw[_enCount] = 0;
+    if (capitals > 1 || vAutoSwitchCompletions(0, raw, next, score, 1) > 0 || vAutoSwitchWordScore(1, raw, nullptr, nullptr) < EARLY_VN_FLOOR) return false;
+    const Uint32* previous[2] = {_enPrevKeys[0], _enPrevKeys[1]};
+    vAutoSwitchPrevRestored = _enPrevRestored && _enPrevN >= 1;
+    if (!vAutoSwitchCheckEnglishWord(_enKeys, _enCount, previous, _enPrevCounts, _enPrevN)) return false;
+    pData->code = vWillProcess; pData->backspaceCount--;   // this key isn't on screen yet, and there is no break key to add
+    SendEngineOutput();
+    Uint32 keys[MAX_BUFF]; int count = _enCount; memcpy(keys, _enKeys, count * sizeof(Uint32));
+    AutoSwitchTo(1, "en_word_to_vi_early");
+    ResetEnglishWord(true);   // also drops the word AutoSwitchTo keeps for Backspace: it's still being typed
+    for (int k = 0; k < count; k++) vKeyHandleEvent(vKeyEvent::Keyboard, vKeyEventState::KeyDown, keys[k] & 0xFFFF, (keys[k] & CAPS_MASK) ? 1 : 0, false);
+    vAutoSwitchRequest = -1;
+    memcpy(_earlyKeys, keys, count * sizeof(Uint32)); _earlyCount = count;
+    _autoFixUndo.active = false; _earlyDone = _earlyToVi = true;
+    return true;
+}
+/// English typed in Vietnamese mode, before its Space ("ưindo" -> "windo")
+static bool EarlyToEnglish(int shown) {
+    if (!_early || (_earlyDone && !_earlyToVi) || !IsLetterKey(_keycode)) return false;
+    if (_earlyToVi && _earlyCount < MAX_BUFF - 1) _earlyKeys[_earlyCount++] = _keycode | ((_flag & (F_SHIFT | F_CAPS)) ? CAPS_MASK : 0);
+    if (vAutoSwitchRequest == 0) {   // a tone key pressed twice takes one press away, but here Vikey made the tone, not the user: "xorr" keeps both
+        if (!_earlyToVi) return false;
+        pData->code = vWillProcess; pData->backspaceCount = (Byte)shown; pData->newCharCount = (Byte)_earlyCount;
+        for (int k = 0; k < _earlyCount; k++) pData->charData[_earlyCount - 1 - k] = _earlyKeys[k];
+        memcpy(vAutoSwitchRestoredKeys, _earlyKeys, _earlyCount * sizeof(Uint32)); vAutoSwitchRestoredCount = _earlyCount;
+    } else if (!vAutoSwitchEarlyEnglish(shown, _earlyToVi)) return false;
+    SendEngineOutput();
+    ApplyAutoSwitchToEnglish(0, false);
+    StartEnglishWord(true); _enAfterDouble = false;
+    _enCount = vAutoSwitchRestoredCount; memcpy(_enKeys, vAutoSwitchRestoredKeys, _enCount * sizeof(Uint32));
+    _earlyDone = _earlyToEn = true;
+    return true;
+}
 static bool HandleEnglishKeyForAutoSwitch() {
     if (OTHER_CONTROL_KEY) { ResetEnglishWord(true); _enAfterShortcut = (_flag & (F_CONTROL | F_WIN)) != 0; return false; }
     bool shift = _flag & F_SHIFT; bool caps = shift || (_flag & F_CAPS);
@@ -316,7 +360,7 @@ static bool HandleEnglishKeyForAutoSwitch() {
         }
     }
     _enNavOffset = 0;
-    if (IsLetterKey(_keycode)) { if (_enCount < MAX_BUFF - 2) _enKeys[_enCount++] = _keycode | (caps ? CAPS_MASK : 0); else _enValid = false; _enAfterShortcut = false; return false; }
+    if (IsLetterKey(_keycode)) { if (_enCount < MAX_BUFF - 2) _enKeys[_enCount++] = _keycode | (caps ? CAPS_MASK : 0); else _enValid = false; _enAfterShortcut = false; return EarlyToVietnamese(); }
     if (_keycode == KEY_DELETE) { if (_enCount == 0) { _enPrevN = 0; _enAfterDouble = false; } if (_enCount > 0) _enCount--; else if (!_enAfterShortcut) _enValid = false; return false; }
     if (IS_NUMBER_KEY(_keycode) && !shift) { _enValid = _enCount == 0 && _enValid; _enCount = 0; _enPrevN = 0; _enAfterDouble = false; return false; }   // D33: digits after a space start a word of their own ("5trawm" -> "5trăm"); glued to letters, a code
     bool wordEnd = _keycode == KEY_SPACE || _keycode == KEY_COMMA || _keycode == KEY_DOT || _keycode == KEY_SEMICOLON || _keycode == KEY_RETURN || _keycode == KEY_ENTER || (shift && (_keycode == KEY_SLASH || _keycode == KEY_1 || _keycode == KEY_QUOTE || _keycode == KEY_0));
@@ -325,6 +369,7 @@ static bool HandleEnglishKeyForAutoSwitch() {
     int count = _enCount; bool valid = _enValid; bool afterDouble = _enAfterDouble; _enAfterDouble = false;
     if (afterDouble && fixAt && vAutoSwitchFixDoubledKey(_enKeys, count)) { StartEnglishWord(IsWordStartKey(_keycode, shift)); _enPrevN = 0; int correctedCount = pData->newCharCount; SendEngineOutput(); RememberAutoFix(correctedCount); return true; }
     StartEnglishWord(IsWordStartKey(_keycode, shift));
+    bool earlyToEn = _earlyToEn; _earlyDone = _earlyToEn = false;
     bool checked = fixAt && valid && count >= 2;
     if (_undoneCount > 0) {   // D32: the word just put back by Backspace, finished unchanged: keep it as typed
         if (count == _undoneCount && !memcmp(_enKeys, _undoneKeys, count * sizeof(Uint32))) checked = false;
@@ -333,7 +378,7 @@ static bool HandleEnglishKeyForAutoSwitch() {
     const Uint32* previous[2] = {_enPrevKeys[0], _enPrevKeys[1]};
     vAutoSwitchPrevRestored = _enPrevRestored && _enPrevN >= 1;
     bool converted = checked && vAutoSwitchCheckEnglishWord(_enKeys, count, previous, _enPrevCounts, _enPrevN);
-    if (!converted && _keycode == KEY_SPACE && valid && count >= 1) { _enPrevRestored = false; memcpy(_enPrevKeys[1], _enPrevKeys[0], sizeof(_enPrevKeys[0])); _enPrevCounts[1] = _enPrevCounts[0]; memcpy(_enPrevKeys[0], _enKeys, count * sizeof(Uint32)); _enPrevCounts[0] = count; if (_enPrevN < 2) _enPrevN++; }
+    if (!converted && _keycode == KEY_SPACE && valid && count >= 1) { _enPrevRestored = earlyToEn; memcpy(_enPrevKeys[1], _enPrevKeys[0], sizeof(_enPrevKeys[0])); _enPrevCounts[1] = _enPrevCounts[0]; memcpy(_enPrevKeys[0], _enKeys, count * sizeof(Uint32)); _enPrevCounts[0] = count; if (_enPrevN < 2) _enPrevN++; }
     else _enPrevN = 0;
     if (!converted) return false;
     int correctedCount = pData->newCharCount; SendEngineOutput(); RememberAutoFix(correctedCount); AutoSwitchTo(1, "en_word_to_vi");
@@ -387,14 +432,17 @@ bool keyDown(Uint16 key, bool shift, unsigned flags) {
     bool keepUndo = false;
     if (_keycode == KEY_DELETE && _autoFixUndo.active && !(OTHER_CONTROL_KEY)) {
         if (!_autoFixUndo.breakGone) { _autoFixUndo.breakGone = true; _autoFixUndo.removeCount--; keepUndo = true; }
-        else if (UndoAutoFixWithBackspace()) return true;
+        else if (UndoAutoFixWithBackspace()) { _earlyDone = true; return true; }
     }
     _autoFixUndo.active = keepUndo;
     TLNoteKey(_keycode, _flag);
     if (vLanguage == 0) return vAutoSwitchByTyping && HandleEnglishKeyForAutoSwitch();
     vAutoSwitchRequest = -1;
+    if (!IsLetterKey(_keycode)) { _earlyToVi = false; if (_keycode != KEY_DELETE) _earlyDone = false; }
+    int shown = vAutoSwitchShownCount();
     vKeyHandleEvent(vKeyEvent::Keyboard, vKeyEventState::KeyDown, _keycode, (_flag & F_SHIFT) ? 1 : ((_flag & F_CAPS) ? 2 : 0), OTHER_CONTROL_KEY);
     if (vTypingLogEnabled && getenv("VIKEY_DEBUG") && TLKeysAllowed()) TLWrite("\"e\":\"key\",\"k\":" + std::to_string(_keycode) + ",\"flag\":" + std::to_string(_flag) + ",\"code\":" + std::to_string(pData->code) + ",\"bs\":" + std::to_string(pData->backspaceCount) + ",\"nc\":" + std::to_string(pData->newCharCount) + ",\"req\":" + std::to_string(vAutoSwitchRequest));
+    if (!(OTHER_CONTROL_KEY) && EarlyToEnglish(shown)) return true;
     if (pData->code == vDoNothing) return false;
     if (pData->code == vWillProcess || pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
         bool autoSwitchAtBreak = vAutoSwitchRequest == 0 && !IsLetterKey(_keycode);
